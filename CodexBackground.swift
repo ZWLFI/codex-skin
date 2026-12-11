@@ -423,6 +423,7 @@ final class CodexInjector {
               .pointer-events-none:has(> [data-thread-scroll-footer] [data-thread-composer-backdrop] [data-composer-body])::after {
               background: none !important;
             }
+            html[data-codex-background="active"] [data-app-shell-fade][aria-hidden="true"],
             html[data-codex-background="active"] [data-app-shell-main-content-top-fade],
             html[data-codex-background="active"] [data-app-shell-main-surface="default"]
               [aria-hidden="true"][class~="pointer-events-none"][class*="bg-[image:var(--app-shell-content-fade,"],

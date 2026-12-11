@@ -59,7 +59,8 @@ async function main() {
       <div data-app-shell-frame data-app-shell-page-surface="true" data-app-shell-unified-tab-strip="true">
         <aside class="app-shell-left-panel"><nav class="sidebar-navigation">Sidebar</nav></aside>
         ${hasSurfaceBacking ? '<div data-app-shell-surface-backing aria-hidden="true" class="pointer-events-none absolute inset-y-0 end-0 bg-surface" style="inset-inline-start:140px"></div>' : ''}
-        <header data-app-shell-main-titlebar>Title</header>
+        <header data-app-shell-main-titlebar><button id="title-button">Title</button></header>
+        <div aria-hidden="true" data-app-shell-fade class="pointer-events-none absolute inset-x-0 top-0 z-20 h-(--app-shell-content-fade-height) bg-[image:var(--app-shell-content-fade)] text-surface" style="--app-shell-content-fade:linear-gradient(to bottom,currentColor,transparent)"></div>
         <main data-app-shell-main-surface="default" class="${surface}">
           <div id="top-fade" aria-hidden="true" class="${topFadeClasses}"></div>
           <div id="chat-body" class="${hasSurfaceBacking ? "electron:before:bg-surface electron:before:top-toolbar electron:before:content-['']" : workspace}"><button id="click-test">Click</button></div>
@@ -70,6 +71,9 @@ async function main() {
     const nativeWindowBackdrop = page.locator('.macos-window-backdrop');
     assert.equal(await nativeWindowBackdrop.evaluate(el => getComputedStyle(el).opacity), '0');
     const topFade = () => page.locator('#top-fade').evaluate(el => getComputedStyle(el).backgroundImage);
+    const shellFade = () => page.locator('[data-app-shell-fade]').evaluate(el => getComputedStyle(el).backgroundImage);
+    const hasShellFade = styles.includes('[data-app-shell-fade]');
+    if (hasShellFade) assert.match(await shellFade(), /linear-gradient/, 'Reproduce the visible title bar gradient');
     const pseudoBackground = () => page.locator('#chat-body').evaluate(el => getComputedStyle(el, '::before').backgroundColor);
     const backing = page.locator('[data-app-shell-surface-backing]');
     const backingColor = () => backing.evaluate(el => getComputedStyle(el).backgroundColor);
@@ -114,6 +118,10 @@ async function main() {
       assert.equal(await page.locator('#footer-backdrop').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
       assert.equal(await page.locator('[data-composer-layout]').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(255, 255, 255)');
       if (hasSurfaceBacking) assert.equal(await backingColor(), 'rgba(0, 0, 0, 0)', 'The wallpaper must show through the chat panel');
+      if (hasShellFade) assert.equal(await shellFade(), 'none', 'Clear the visible title bar gradient');
+      const titleButton = page.locator('#title-button');
+      await titleButton.click();
+      assert.equal(await titleButton.evaluate(el => el === document.activeElement), true);
       assert.equal(await topFade(), 'none');
       assert.equal(await pseudoBackground(), 'rgba(0, 0, 0, 0)');
       for (const selector of ['[data-app-shell-frame]', 'main', 'aside', 'nav', 'header']) {
@@ -155,6 +163,7 @@ async function main() {
     assert.deepEqual(await composerBackdrop(), nativeBackdrop, 'Clear restores the native composer wrapper');
     assert.match(await page.locator('#new-bottom-fade').evaluate(el => getComputedStyle(el).backgroundImage), /linear-gradient/, 'Clear restores the native footer fade');
     assert.match(await page.locator('#current-bottom-fade').evaluate(el => getComputedStyle(el).backgroundImage), /linear-gradient/);
+    if (hasShellFade) assert.match(await shellFade(), /linear-gradient/, 'Clear restores the native title bar gradient');
     assert.match(await topFade(), /linear-gradient/);
     if (hasSurfaceBacking) assert.equal(await backingColor(), 'rgb(255, 255, 255)', 'Clear restores the chat panel');
     assert.notEqual(await pseudoBackground(), 'rgba(0, 0, 0, 0)', 'Clear restores app styling');
