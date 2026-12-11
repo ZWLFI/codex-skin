@@ -30,6 +30,35 @@ struct PreferencesTest {
         precondition(model.settings.railScale == 1 && model.settings.topScale == 1 && model.settings.contentScale == 1)
         precondition(model.settings.imagePath == file.path && model.settings.opacity == 0.42 && model.settings.layout == .tile)
         precondition(changes == 3)
+        var pid: pid_t? = 100
+        var pending: ((SkinStatus) -> Void)?
+        var appliedPIDs: [pid_t] = []
+        var states: [SkinStatus] = []
+        let connection = SkinConnection(originalPID: { pid }, isRunning: { pid != nil }, settings: { model.settings }) {
+            pid, _, completion in
+            precondition(pending == nil, "Only one application in flight")
+            appliedPIDs.append(pid)
+            pending = completion
+        }
+        connection.changed = { states.append($0) }
+        func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.25)) }
+        connection.refresh()
+        settle()
+        for _ in 0..<50 { connection.refresh() }
+        settle()
+        precondition(appliedPIDs == [100])
+        pid = 200
+        let stale = pending!
+        pending = nil
+        stale(.applied(1))
+        settle()
+        precondition(!states.contains(.applied(1)) && appliedPIDs == [100, 200])
+        pending?(.unavailable("拒绝连接"))
+        pending = nil
+        pid = nil
+        connection.refresh()
+        settle()
+        precondition(states.last == .waiting && appliedPIDs.count == 2)
         print("preferences test passed: same-path preview refresh, presets, retained background, change callbacks")
     }
 }

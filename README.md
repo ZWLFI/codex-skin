@@ -11,20 +11,16 @@
 - macOS 13+，Apple Silicon / Intel universal 安装包。
 - 需要支持 Chromium 本地调试接口的 Codex 桌面端。开发使用 Bundle ID 为 `com.openai.codex` 的 `ChatGPT.app`，并非所有 ChatGPT 原生客户端都适用。
 - 安装包为 ad-hoc 本地签名，**没有 Apple Developer ID 签名或公证**。确认来源后，如系统阻止启动，可通过“系统设置 → 隐私与安全性”允许该应用，或从源码构建；无需关闭系统安全设置。
-- 下载 ZIP 及同名 `.sha256` 文件，运行 `shasum -a 256 -c Codex-Skin-1.8.6-universal.zip.sha256` 校验。
+- 下载 ZIP 及同名 `.sha256` 文件，运行 `shasum -a 256 -c Codex-Skin-2.0.0-universal.zip.sha256` 校验。
 
-## 一键启动与应用
+## 打开 GPT 自动应用
 
-1. 打开 Codex Skin，或从菜单栏叠层图标选择“Codex Skin 设置…”。选择背景图片，图片会复制并保存。
-2. 点击“启动 / 重启 Codex 并应用皮肤”：未运行时启动，运行中则请求正常退出后重新启动，并恢复保存的皮肤。
-3. 有保存的背景或布局设置时，首次打开 Skin 自动尝试应用；背景接口未开启时启动 / 重启 Codex。再次打开已运行的 Skin 会打开设置窗口，并执行启动 / 重启及应用。
-4. “立即重新应用”优先复用当前连接。图片、布局、透明度和尺寸无需重新选择。
+1. 打开 Codex Skin，在菜单栏选择“更换背景…”，或从“设置…”调整透明度和布局。
+2. 保持 Skin 在菜单栏运行，照常打开 GPT。Skin 等待原配置窗口，并在本地接口可用时自动应用保存的设置。要在登录 macOS 后启动 Skin，可将它加入系统设置的登录项。
+3. 若显示“原窗口未开放皮肤接口”，先到“设置 → 连接详情”重试。也可手动选择“重启 GPT 一次…”。确认重启会中断正在运行的任务。若当前 GPT 版本未开放接口，即使重新启动也可能无法连接。
+4. “暂停皮肤”恢复已连接窗口的默认外观；选择“恢复皮肤”会重新应用已保存的图片和布局。
 
-若更新后无法连接，可在设置的“连接”中开启“使用独立的 Codex 界面配置”，再点击“打开独立皮肤窗口”。Codex 会使用一个独立的界面资料目录，原有窗口可继续使用。首次打开可能需要重新登录。独立资料位于 `~/Library/Application Support/CodexBackground/Codex Profile`。
-
-**重启会中断 Codex 中正在运行的任务。** 若 Codex 弹出退出确认框，请确认退出后重试。Skin 不强制结束进程；超时会在菜单中显示失败信息。
-
-设置窗口的“自动恢复连接”默认开启：端口连续三次拒绝连接后，为该进程自动恢复一次。关闭后可禁止后台自动重启；明确点击启动 / 重启、打开 Skin 的操作仍会执行。用户主动退出 Codex 后，后台不会反复将它拉起。
+2.0 只使用原配置窗口。升级后旧版自动重启和独立配置选项停止生效，图片、透明度和布局继续沿用。打开设置、修改图片、重连和断线都不会自动启动或退出 GPT。旧独立资料目录保留在磁盘上。
 
 ## 功能
 
@@ -33,9 +29,9 @@
 - 左侧图标栏宽度、顶部菜单栏高度 50%～100%。
 - 最左侧应用导航栏、顶部标题／标签栏可分别隐藏，收回占用的空间；会话列表保留。不改变 macOS 系统菜单栏或系统窗口按钮。
 - 标准、紧凑、专注三种布局预设；专注预设隐藏两栏并将对话宽度设为 150%。
-- 从设置窗口或系统菜单栏选择“恢复栏位与默认尺寸”，随时找回隐藏的导航，不清除背景与透明度。
+- 从设置窗口的“布局”选择“恢复默认布局”，随时找回隐藏的导航，不清除背景与透明度。
 - 对话和输入框宽度上限 100%～200%，实际受窗口可用空间限制。
-- 滑块请求合并；每 4 秒轻量检查，设置变化或背景层丢失时重新注入。
+- 滑块请求合并；连接成功后每 4 秒检查一次，连续失败时逐步延长至 60 秒，设置变化或背景层丢失时重新注入。
 - 清除多余白色渐变，保留输入框底色；背景层不拦截鼠标操作。
 
 ## 构建
@@ -62,18 +58,18 @@ codesign --verify --deep --strict 'dist/Codex Skin.app'
 # 独立测试应用：冷启动、运行中重启、退出后启动，不重启真实 Codex
 swiftc -parse-as-library -swift-version 5 -D LAUNCHER_TEST \
   -framework AppKit -framework UniformTypeIdentifiers -framework SwiftUI \
-  CodexBackground.swift SkinPreferences.swift test-launcher.swift -o dist/test-launcher
+  SkinConnection.swift CodexBackground.swift SkinPreferences.swift test-launcher.swift -o dist/test-launcher
 ./dist/test-launcher
 
 # 预设与同路径图片预览更新，不写用户设置
 swiftc -parse-as-library -swift-version 5 -D LAUNCHER_TEST \
   -framework AppKit -framework UniformTypeIdentifiers -framework SwiftUI \
-  CodexBackground.swift SkinPreferences.swift test-preferences.swift -o dist/test-preferences
+  SkinConnection.swift CodexBackground.swift SkinPreferences.swift test-preferences.swift -o dist/test-preferences
 ./dist/test-preferences
 
 # 使用 ChatGPT.app 附带的 Node / Playwright；布局测试还需 Google Chrome
 '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node' test-layout.cjs
-# 连接测试要求 9342 端口空闲，先退出 Skin 及占用端口的 Codex
+# 连接测试自动编译测试程序，使用隔离的临时端口
 '/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node' test-connection.cjs
 ```
 
@@ -83,9 +79,9 @@ GitHub Actions 运行 universal 构建、内置自测、预设和预览更新测
 
 诊断连接：`"/Applications/Codex Skin.app/Contents/MacOS/CodexBackground" --check-connection`，仅应用一次并报告结果，不会重启 Codex。
 
-- 背景接口未开启：点击“启动 / 重启 Codex 并应用皮肤”。
-- 等待主窗口：打开 Codex 主窗口。启动等待最多 45 秒，超时后仍会每 4 秒重试注入。
-- 无法退出：完成 Codex 自身的退出确认，或手动退出后使用 Skin 启动。
+- 原窗口未开放皮肤接口：设置已保存，可在连接详情中重试。手动重启后仍未连接时，Skin 会继续等待。
+- 等待聊天窗口准备就绪：打开 GPT 的聊天窗口，Skin 将再次尝试应用。
+- 无法正常退出：若 GPT 取消退出或超时，Skin 结束本次重启。
 - 样式更新后失效：提交 Codex / Skin 版本及不含个人内容的截图。
 
 工具通过仅监听 `127.0.0.1:9342` 的 DevTools 接口注入 CSS，不修改或重新签名 Codex，不上传图片。该接口可访问应用页面，只应在可信本机使用，勿转发或暴露到网络。
@@ -94,7 +90,7 @@ GitHub Actions 运行 universal 构建、内置自测、预设和预览更新测
 
 ## 恢复与卸载
 
-选择“恢复 Codex 默认背景”及“恢复栏位与默认尺寸”。退出 Skin 并正常重启 Codex 可清除注入及调试启动参数。移除 `Codex Skin.app` 即可卸载；图片副本在 `~/Library/Application Support/CodexBackground`，设置域为 `com.local.codex-background`。
+在设置中选择“清除图片”和“恢复默认布局”。退出 Skin 并正常重启 Codex 可清除注入及调试启动参数。移除 `Codex Skin.app` 即可卸载；图片副本在 `~/Library/Application Support/CodexBackground`，设置域为 `com.local.codex-background`。
 
 ## License
 

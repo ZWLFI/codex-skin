@@ -3,8 +3,6 @@ import Foundation
 import UniformTypeIdentifiers
 import SwiftUI
 
-private let debugPort = 9342
-private let codexBundleIdentifier = "com.openai.codex"
 
 enum BackgroundLayout: String, CaseIterable {
     case fill
@@ -34,17 +32,16 @@ enum BackgroundLayout: String, CaseIterable {
     }
 }
 
-struct BackgroundSettings {
+struct BackgroundSettings: Equatable {
     var imagePath: String?
     var opacity: Double
     var layout: BackgroundLayout
     var railScale: Double = 1
     var topScale: Double = 1
     var contentScale: Double = 1
-    var autoRestart: Bool = true
     var hideRail: Bool = false
     var hideTopBar: Bool = false
-    var separateProfile: Bool = false
+    var paused = false
 
     var hasCustomization: Bool {
         imagePath != nil || hideRail || hideTopBar || railScale != 1 || topScale != 1 || contentScale != 1
@@ -67,10 +64,9 @@ struct BackgroundSettings {
             railScale: min(1, max(0.5, (defaults.object(forKey: "railScale") as? NSNumber)?.doubleValue ?? 1)),
             topScale: min(1, max(0.5, (defaults.object(forKey: "topScale") as? NSNumber)?.doubleValue ?? 1)),
             contentScale: min(2, max(1, (defaults.object(forKey: "contentScale") as? NSNumber)?.doubleValue ?? 1)),
-            autoRestart: defaults.object(forKey: "autoRestartCodex") == nil ? true : defaults.bool(forKey: "autoRestartCodex"),
             hideRail: defaults.bool(forKey: "hideRail"),
             hideTopBar: defaults.bool(forKey: "hideTopBar"),
-            separateProfile: defaults.bool(forKey: "separateProfile")
+            paused: defaults.bool(forKey: "skinPaused")
         )
     }
 
@@ -81,10 +77,9 @@ struct BackgroundSettings {
         defaults.set(railScale, forKey: "railScale")
         defaults.set(topScale, forKey: "topScale")
         defaults.set(contentScale, forKey: "contentScale")
-        defaults.set(autoRestart, forKey: "autoRestartCodex")
         defaults.set(hideRail, forKey: "hideRail")
         defaults.set(hideTopBar, forKey: "hideTopBar")
-        defaults.set(separateProfile, forKey: "separateProfile")
+        defaults.set(paused, forKey: "skinPaused")
     }
 }
 
@@ -136,37 +131,19 @@ private struct CDPTarget: Decodable {
               page.host == "-", ["/index.html", "/detached-window.html"].contains(page.path),
               !(page.queryItems ?? []).contains(where: { $0.name == "initialRoute" && $0.value == "/avatar-overlay" }),
               let socket = webSocketDebuggerUrl.flatMap(URL.init(string:)),
-              socket.scheme == "ws", socket.host == "127.0.0.1", socket.port == debugPort else { return false }
-        return true
-    }
-}
-
-// Allow one automatic restart per process after three refused connections.
-struct RecoveryGate {
-    var process: Int32?
-    var failures = 0
-    var attempted = Set<Int32>()
-
-    mutating func shouldRecover(process pid: Int32?, portMissing: Bool) -> Bool {
-        if process != pid { process = pid; failures = 0 }
-        guard let pid, portMissing else { failures = 0; return false }
-        failures += 1
-        guard failures >= 3, !attempted.contains(pid) else { return false }
-        attempted.insert(pid)
+              socket.scheme == "ws", socket.host == "127.0.0.1", socket.port == skinPort else { return false }
         return true
     }
 }
 
 final class CodexInjector {
-    var statusChanged: ((Bool, String?, Bool) -> Void)?
-
     private let queue = DispatchQueue(label: "codex-background.injector", qos: .utility)
     private let session: URLSession
-    private var timer: DispatchSourceTimer?
     private var cachedImage: (path: String, modified: Date, dataURL: String)?
-    private var lastScript: String?
+    private var lastSettings: BackgroundSettings?
+    private var lastScript = ""
     private var appliedTargets = Set<String>()
-    @MainActor private var pendingApply: DispatchWorkItem?
+    private var lastPID: pid_t?
 
     static let probeScript = """
     (() => {
@@ -186,83 +163,46 @@ final class CodexInjector {
         session = URLSession(configuration: configuration)
     }
 
-    func start() {
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: 4)
-        timer.setEventHandler { [weak self] in _ = self?.inject(reportStatus: true) }
-        timer.resume()
-        self.timer = timer
-    }
-
-    func applyNow(completion: ((Int) -> Void)? = nil) {
-        queue.async { [weak self] in
-            let count = self?.inject(reportStatus: true) ?? 0
-            if let completion { DispatchQueue.main.async { completion(count) } }
+    func apply(pid: pid_t, settings: BackgroundSettings, completion: @escaping (SkinStatus) -> Void) {
+        queue.async {
+            let result = self.applyVerified(pid: pid, settings: settings)
+            DispatchQueue.main.async { completion(result) }
         }
     }
 
-    @MainActor func scheduleApply(completion: ((Int) -> Void)? = nil) {
-        pendingApply?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            let count = self?.inject(reportStatus: true) ?? 0
-            if let completion { DispatchQueue.main.async { completion(count) } }
-        }
-        pendingApply = work
-        queue.asyncAfter(deadline: .now() + 0.12, execute: work)
-    }
-
-    func waitAndApply(timeout: TimeInterval = 45, completion: @escaping (Bool) -> Void) {
-        queue.async { [weak self] in
-            guard let self else { return }
-            let deadline = Date().addingTimeInterval(timeout)
-            while Date() < deadline {
-                if self.inject(reportStatus: false) > 0 {
-                    DispatchQueue.main.async { completion(true) }
-                    return
-                }
-                Thread.sleep(forTimeInterval: 0.5)
-            }
-            DispatchQueue.main.async { completion(false) }
-        }
-    }
-
-    private func inject(reportStatus: Bool) -> Int {
+    private func applyVerified(pid: pid_t, settings saved: BackgroundSettings) -> SkinStatus {
+        guard OriginalCodex.hasListener(pid) else { return .unavailable("原窗口未开放皮肤接口") }
+        if lastPID != pid { appliedTargets.removeAll(); lastPID = pid }
         do {
             let targets = try fetchTargets()
-            let settings = BackgroundSettings.load()
+            var settings = saved
+            if saved.paused { settings.resetLayout(); settings.imagePath = nil }
+            let previousModification = cachedImage?.modified
             let image = try settings.imagePath.map(makeDataURL)
-            let script = Self.injectionScript(settings: settings, imageDataURL: image)
-            if script != lastScript {
+            if settings != lastSettings || previousModification != cachedImage?.modified {
                 appliedTargets.removeAll()
-                lastScript = script
+                lastSettings = settings
+                lastScript = Self.injectionScript(settings: settings, imageDataURL: image)
             }
             appliedTargets.formIntersection(targets.compactMap(\.webSocketDebuggerUrl))
             let applied = targets.filter { target in
                 guard let raw = target.webSocketDebuggerUrl, let url = URL(string: raw) else { return false }
                 if appliedTargets.contains(raw), evaluate(Self.probeScript, at: url) { return true }
-                let succeeded = evaluate(script, at: url)
+                let succeeded = evaluate(lastScript, at: url)
                 if succeeded { appliedTargets.insert(raw) } else { appliedTargets.remove(raw) }
                 return succeeded
             }.count
-            if reportStatus {
-                DispatchQueue.main.async { [weak self] in
-                    self?.statusChanged?(applied > 0, applied > 0 ? nil : "背景接口已连接，等待主窗口加载或重新应用", false)
-                }
-            }
-            return applied
+            guard applied > 0 else { return .unavailable("等待聊天窗口准备就绪") }
+            guard applied == targets.count else { return .unavailable("部分聊天窗口正在加载") }
+            if saved.paused { return .paused }
+            return settings.hasCustomization ? .applied(applied) : .cleared
         } catch {
-            if reportStatus {
-                let portMissing = (error as? URLError)?.code == .cannotConnectToHost
-                DispatchQueue.main.async { [weak self] in
-                    self?.statusChanged?(false, portMissing ? "Codex 背景接口未开启" : error.localizedDescription, portMissing)
-                }
-            }
-            return 0
+            return .unavailable(error.localizedDescription)
         }
     }
 
     private func fetchTargets() throws -> [CDPTarget] {
-        let url = URL(string: "http://127.0.0.1:\(debugPort)/json/list")!
+        let url = URL(string: "http://127.0.0.1:\(skinPort)/json/list")!
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         let data = try synchronousData(for: request)
@@ -519,39 +459,33 @@ final class CodexInjector {
 }
 
 enum CodexLauncher {
-    static func restartWithDebugPort(applicationURL: URL? = nil, profile: URL? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+    static func restartWithDebugPort(applicationURL: URL? = nil, expectedPID: pid_t?, completion: @escaping (Result<Void, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let app = try applicationURL ?? codexApplicationURL()
                 guard let bundleID = Bundle(url: app)?.bundleIdentifier else {
                     throw BackgroundError.message("应用包无效")
                 }
-                var arguments = ["-na", app.path]
-                if let profile {
-                    try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true,
-                                                            attributes: [.posixPermissions: 0o700])
-                    arguments += ["--env", "CODEX_ELECTRON_USER_DATA_PATH=\(profile.path)"]
-                } else {
-                    let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                    running.forEach { _ = $0.terminate() }
-                    let deadline = Date().addingTimeInterval(10)
-                    while Date() < deadline && running.contains(where: { !$0.isTerminated }) {
-                        Thread.sleep(forTimeInterval: 0.2)
-                    }
-                    guard !running.contains(where: { !$0.isTerminated }) else {
-                        throw BackgroundError.message("无法自动退出 Codex，请手动退出后重试")
-                    }
+                let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                guard running.count <= 1, bundleID != codexBundleIdentifier || running.isEmpty ||
+                        running.first?.processIdentifier == OriginalCodex.pid else {
+                    throw BackgroundError.message("请先退出独立配置窗口，再启动原窗口")
                 }
-
+                guard running.first?.processIdentifier == expectedPID else {
+                    throw BackgroundError.message("GPT 进程已变化，请重新选择启动或重启")
+                }
+                if let app = running.first {
+                    _ = app.terminate()
+                    let deadline = Date().addingTimeInterval(10)
+                    while Date() < deadline && !app.isTerminated { Thread.sleep(forTimeInterval: 0.2) }
+                    guard app.isTerminated else { throw BackgroundError.message("GPT 仍在运行，本次重启已结束") }
+                }
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                arguments += [
-                    "--args",
+                process.arguments = ["-a", app.path, "--args",
                     "--remote-debugging-address=127.0.0.1",
-                    "--remote-debugging-port=\(debugPort)"
+                    "--remote-debugging-port=\(skinPort)"
                 ]
-                if let profile { arguments.append("--user-data-dir=\(profile.path)") }
-                process.arguments = arguments
                 try process.run()
                 process.waitUntilExit()
                 guard process.terminationStatus == 0 else {
@@ -586,13 +520,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let injector = CodexInjector()
     private let menu = NSMenu()
     private var statusItem: NSStatusItem!
-    private var connected = false
-    private var lastError: String?
-    private var restoringSavedBackground = false
-    private var recoveryGate = RecoveryGate()
-    private var portMissing = false
-    private var preferencesWindow: NSWindow?
     private let preferences = SkinPreferencesModel()
+    private lazy var connection = SkinConnection(apply: injector.apply)
+    private var preferencesWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -600,24 +530,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.toolTip = "Codex Skin"
         menu.delegate = self
         statusItem.menu = menu
-        injector.statusChanged = { [weak self] connected, error, portMissing in
-            self?.connected = connected
-            self?.lastError = error
-            self?.portMissing = portMissing
-            self?.statusItem.button?.image = NSImage(
-                systemSymbolName: connected ? "square.3.layers.3d" : "exclamationmark.circle",
-                accessibilityDescription: connected ? "Codex Skin 已连接" : "Codex Skin 待应用"
-            )
-            self?.restoreSavedBackground()
-            self?.refreshPreferences()
+        connection.changed = { [weak self] state in
+            self?.preferences.status = state
+            self?.statusItem.button?.toolTip = state.title
         }
         preferences.onChange = { [weak self] settings in
             settings.save()
-            self?.injector.scheduleApply()
+            self?.connection.refresh()
         }
         preferences.chooseImage = { [weak self] in self?.chooseBackground() }
         preferences.clearImage = { [weak self] in self?.clearBackground() }
-        preferences.apply = { [weak self] in self?.applyToCodex() }
+        preferences.apply = { [weak self] in self?.connection.refresh() }
         preferences.restart = { [weak self] in self?.restartAndApply() }
         if CommandLine.arguments.contains("--preview-settings") {
             // Preview the native UI without connecting to or restarting Codex.
@@ -631,19 +554,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showPreferences()
             return
         }
-        injector.start()
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(codexDidLaunch(_:)),
-            name: NSWorkspace.didLaunchApplicationNotification,
-            object: nil
-        )
-        if BackgroundSettings.load().hasCustomization { applyToCodex() }
+        for event in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(codexChanged(_:)), name: event, object: nil)
+        }
+        connection.refresh()
+        if preferences.settings.hasCustomization { return }
         showPreferences()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !CommandLine.arguments.contains("--preview-settings") { restartAndApply() }
         showPreferences()
         return false
     }
@@ -652,70 +571,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
-    @objc private func codexDidLaunch(_ notification: Notification) {
+    @objc private func codexChanged(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.bundleIdentifier == codexBundleIdentifier else { return }
-        injector.applyNow()
+        connection.refresh()
     }
 
-    private func restoreSavedBackground() {
-        let settings = BackgroundSettings.load()
-        guard settings.autoRestart, !restoringSavedBackground else { return }
-        let pid = NSRunningApplication.runningApplications(withBundleIdentifier: codexBundleIdentifier).first?.processIdentifier
-        guard settings.hasCustomization,
-              settings.imagePath.map({ FileManager.default.fileExists(atPath: $0) }) ?? true,
-              recoveryGate.shouldRecover(process: pid, portMissing: portMissing) else { return }
-        restartAndApply()
-    }
-
-    @objc private func restartAndApply() {
-        guard !restoringSavedBackground else { return }
-        let settings = BackgroundSettings.load()
-        if let path = settings.imagePath, !FileManager.default.fileExists(atPath: path) {
-            showError("保存的背景图片不存在，请重新选择背景图片")
-            return
+    private func restartAndApply() {
+        guard !preferences.busy else { return }
+        let expectedPID = OriginalCodex.running.first?.processIdentifier
+        if expectedPID != nil {
+            let alert = NSAlert()
+            alert.messageText = "重启 GPT 一次？"
+            alert.informativeText = "运行中的任务会中断。请先保存当前工作。"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "重启一次")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
-        restoringSavedBackground = true
-        lastError = nil
-        refreshPreferences()
-        if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: codexBundleIdentifier).first?.processIdentifier {
-            recoveryGate.attempted.insert(pid)
-        }
-        let profile = settings.separateProfile ? BackgroundStore.directory.appendingPathComponent("Codex Profile", isDirectory: true) : nil
-        CodexLauncher.restartWithDebugPort(profile: profile) { [weak self] result in
+        preferences.busy = true
+        preferences.launchMessage = nil
+        CodexLauncher.restartWithDebugPort(expectedPID: expectedPID) { [weak self] result in
             guard let self else { return }
-            switch result {
-            case .success:
-                if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: codexBundleIdentifier).first?.processIdentifier {
-                    recoveryGate.attempted.insert(pid)
-                }
-                injector.waitAndApply { [weak self] success in
-                    self?.restoringSavedBackground = false
-                    if !success { self?.lastError = "等待主窗口超时，将继续重试注入；可从菜单手动应用" }
-                    self?.refreshPreferences()
-                }
-            case let .failure(error):
-                restoringSavedBackground = false
-                lastError = error.localizedDescription
-                refreshPreferences()
-            }
+            preferences.busy = false
+            if case let .failure(error) = result { preferences.launchMessage = error.localizedDescription }
+            connection.refresh()
         }
     }
 
     func menuWillOpen(_ menu: NSMenu) { rebuildMenu() }
 
-    private func refreshPreferences() {
-        preferences.settings = BackgroundSettings.load()
-        preferences.connected = connected
-        preferences.busy = restoringSavedBackground
-        preferences.message = lastError
-    }
-
     @objc private func showPreferences() {
-        refreshPreferences()
         if preferencesWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 650),
-                                  styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 520),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Codex Skin"
             window.titlebarAppearsTransparent = true
             window.isReleasedWhenClosed = false
@@ -729,39 +617,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rebuildMenu() {
         menu.removeAllItems()
-        let settings = BackgroundSettings.load()
-        menu.addItem(item("Codex Skin 设置…", #selector(showPreferences), key: ","))
-        menu.addItem(.separator())
-        let status = NSMenuItem(title: restoringSavedBackground ? "状态：正在启动并应用…" : connected ? "状态：已连接 Codex" : "状态：待应用", action: nil, keyEquivalent: "")
+        let status = NSMenuItem(title: preferences.status.title, action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
-        if !connected, let lastError {
-            let detail = NSMenuItem(title: lastError, action: nil, keyEquivalent: "")
-            detail.isEnabled = false
-            menu.addItem(detail)
-        }
         menu.addItem(.separator())
-        menu.addItem(item("选择背景图片…", #selector(chooseBackground), key: "o"))
-        if let path = settings.imagePath {
-            let selected = NSMenuItem(title: "当前：\(URL(fileURLWithPath: path).lastPathComponent)", action: nil, keyEquivalent: "")
-            selected.isEnabled = false
-            menu.addItem(selected)
-        }
-        for (title, tag, hidden) in [("隐藏最左侧导航栏", 1, settings.hideRail), ("隐藏顶部栏", 2, settings.hideTopBar)] {
-            let toggle = item(title, #selector(toggleBar(_:)))
-            toggle.tag = tag
-            toggle.state = hidden ? .on : .off
-            menu.addItem(toggle)
-        }
-        menu.addItem(item("恢复栏位与默认尺寸", #selector(resetLayout)))
+        menu.addItem(item("更换背景…", #selector(chooseBackground), key: "o"))
+        menu.addItem(item(preferences.settings.paused ? "恢复皮肤" : "暂停皮肤", #selector(togglePause)))
+        menu.addItem(item("设置…", #selector(showPreferences), key: ","))
         menu.addItem(.separator())
-        menu.addItem(item(connected ? "立即重新应用" : "应用到 Codex…", #selector(applyToCodex), key: "r"))
-        let launch = item(settings.separateProfile ? "打开独立皮肤窗口" : "启动 / 重启 Codex 并应用皮肤", #selector(restartAndApply))
-        launch.isEnabled = !restoringSavedBackground
-        menu.addItem(launch)
-        menu.addItem(item("恢复 Codex 默认背景", #selector(clearBackground)))
-        menu.addItem(.separator())
-        menu.addItem(item("退出", #selector(quit), key: "q"))
+        menu.addItem(item("退出 Codex Skin", #selector(quit), key: "q"))
+    }
+
+    @objc private func togglePause() {
+        preferences.settings.paused.toggle()
+        preferences.onChange?(preferences.settings)
     }
 
     private func item(_ title: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -777,52 +646,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            var settings = BackgroundSettings.load()
-            settings.imagePath = try BackgroundStore.importImage(from: url).path
-            settings.save()
-            refreshPreferences()
-            // Imported images reuse the same destination filename.
+            preferences.settings.imagePath = try BackgroundStore.importImage(from: url).path
             preferences.reloadPreview()
-            applyToCodex()
+            preferences.onChange?(preferences.settings)
         } catch {
             showError(error.localizedDescription)
         }
     }
 
     @objc private func clearBackground() {
-        var settings = BackgroundSettings.load()
-        settings.imagePath = nil
-        settings.save()
-        refreshPreferences()
-        injector.applyNow()
-    }
-
-    @objc private func toggleBar(_ sender: NSMenuItem) {
-        var settings = BackgroundSettings.load()
-        if sender.tag == 1 { settings.hideRail.toggle() } else { settings.hideTopBar.toggle() }
-        settings.save()
-        refreshPreferences()
-        injector.applyNow()
-    }
-
-    @objc private func resetLayout() {
-        var settings = BackgroundSettings.load()
-        settings.resetLayout()
-        settings.save()
-        refreshPreferences()
-        injector.applyNow()
-    }
-
-    @objc private func applyToCodex() {
-        guard !restoringSavedBackground else { return }
-        injector.applyNow { [weak self] count in
-            guard let self, count == 0 else { return }
-            if portMissing || NSRunningApplication.runningApplications(withBundleIdentifier: codexBundleIdentifier).isEmpty {
-                restartAndApply()
-            } else {
-                lastError = "主窗口尚未准备好，将继续自动应用；也可选择启动 / 重启"
-            }
-        }
+        preferences.settings.imagePath = nil
+        preferences.onChange?(preferences.settings)
     }
 
     private func showError(_ message: String) {
@@ -842,15 +676,10 @@ struct CodexBackgroundApp {
     static func main() {
         if CommandLine.arguments.contains("--check-connection") {
             let injector = CodexInjector()
-            injector.statusChanged = { _, message, _ in if let message { print(message) } }
-            let completion: (Int) -> Void = { count in
-                print("Applied windows: \(count)")
-                exit(count > 0 ? 0 : 1)
-            }
-            if CommandLine.arguments.contains("--burst") {
-                for _ in 0..<50 { injector.scheduleApply(completion: completion) }
-            } else {
-                injector.applyNow(completion: completion)
+            guard let pid = OriginalCodex.pid else { print("等待原配置窗口"); exit(1) }
+            injector.apply(pid: pid, settings: BackgroundSettings.load()) { status in
+                print(status.title)
+                exit(status.succeeded ? 0 : 1)
             }
             RunLoop.main.run()
             return
@@ -872,17 +701,6 @@ struct CodexBackgroundApp {
             return
         }
         if CommandLine.arguments.contains("--self-test") {
-            var gate = RecoveryGate()
-            precondition(!gate.shouldRecover(process: 1, portMissing: true))
-            precondition(!gate.shouldRecover(process: 1, portMissing: true))
-            precondition(gate.shouldRecover(process: 1, portMissing: true))
-            precondition(!gate.shouldRecover(process: 1, portMissing: true))
-            precondition(!gate.shouldRecover(process: 2, portMissing: false))
-            precondition(!gate.shouldRecover(process: 2, portMissing: true))
-            precondition(!gate.shouldRecover(process: nil, portMissing: true))
-            precondition(!gate.shouldRecover(process: 2, portMissing: true))
-            precondition(!gate.shouldRecover(process: 2, portMissing: true))
-            precondition(gate.shouldRecover(process: 2, portMissing: true))
             let socket = "ws://127.0.0.1:9342/devtools/page/test"
             precondition(CDPTarget(type: "page", url: "app://-/index.html", webSocketDebuggerUrl: socket).isAppWindow)
             precondition(!CDPTarget(type: "page", url: "app://-/index.html?initialRoute=%2Favatar-overlay", webSocketDebuggerUrl: socket).isAppWindow)
@@ -917,11 +735,11 @@ struct CodexBackgroundApp {
             precondition(restored.opacity == persisted.opacity)
             precondition(restored.layout == persisted.layout)
             precondition(restored.railScale == 0.5 && restored.topScale == 0.6 && restored.contentScale == 1.5)
-            precondition(restored.autoRestart)
+            precondition(!restored.paused)
             var enabled = restored
-            enabled.autoRestart = false
+            enabled.paused = true
             enabled.save(to: defaults)
-            precondition(!BackgroundSettings.load(from: defaults).autoRestart)
+            precondition(BackgroundSettings.load(from: defaults).paused)
             enabled.hideRail = true
             enabled.hideTopBar = true
             enabled.imagePath = nil

@@ -9,7 +9,7 @@ for arch in arm64 x86_64; do
   /usr/bin/swiftc -parse-as-library -swift-version 5 -O \
     -target "$arch-apple-macos13.0" \
     -framework AppKit -framework UniformTypeIdentifiers -framework SwiftUI \
-    "$project_dir/CodexBackground.swift" "$project_dir/SkinPreferences.swift" \
+    "$project_dir/SkinConnection.swift" "$project_dir/CodexBackground.swift" "$project_dir/SkinPreferences.swift" \
     -o "$project_dir/dist/CodexBackground-$arch"
 done
 /usr/bin/lipo -create "$project_dir/dist/CodexBackground-arm64" \
