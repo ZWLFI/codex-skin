@@ -93,6 +93,9 @@ struct SkinPreferencesView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         section("连接", icon: "link") {
+                            toggle("使用独立的 Codex 界面配置", key: \.separateProfile)
+                            Text("独立启动皮肤窗口，可能需要重新登录。")
+                                .font(.caption).foregroundStyle(.secondary)
                             toggle("自动恢复连接", key: \.autoRestart)
                             Text("接口不可用时允许重启 Codex；重启会中断正在运行的任务。")
                                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -108,7 +111,8 @@ struct SkinPreferencesView: View {
                     Label("自动保存", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("重新应用", action: model.apply)
-                    Button("启动 / 重启并应用", action: model.restart).buttonStyle(.borderedProminent)
+                    Button(model.settings.separateProfile ? "打开独立皮肤窗口" : "启动 / 重启并应用", action: model.restart)
+                        .buttonStyle(.borderedProminent)
                 }.disabled(model.busy).padding(18)
             }.frame(width: 500)
         }.frame(width: 760, height: 650)

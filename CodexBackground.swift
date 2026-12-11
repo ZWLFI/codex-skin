@@ -44,6 +44,7 @@ struct BackgroundSettings {
     var autoRestart: Bool = true
     var hideRail: Bool = false
     var hideTopBar: Bool = false
+    var separateProfile: Bool = false
 
     var hasCustomization: Bool {
         imagePath != nil || hideRail || hideTopBar || railScale != 1 || topScale != 1 || contentScale != 1
@@ -68,7 +69,8 @@ struct BackgroundSettings {
             contentScale: min(2, max(1, (defaults.object(forKey: "contentScale") as? NSNumber)?.doubleValue ?? 1)),
             autoRestart: defaults.object(forKey: "autoRestartCodex") == nil ? true : defaults.bool(forKey: "autoRestartCodex"),
             hideRail: defaults.bool(forKey: "hideRail"),
-            hideTopBar: defaults.bool(forKey: "hideTopBar")
+            hideTopBar: defaults.bool(forKey: "hideTopBar"),
+            separateProfile: defaults.bool(forKey: "separateProfile")
         )
     }
 
@@ -82,6 +84,7 @@ struct BackgroundSettings {
         defaults.set(autoRestart, forKey: "autoRestartCodex")
         defaults.set(hideRail, forKey: "hideRail")
         defaults.set(hideTopBar, forKey: "hideTopBar")
+        defaults.set(separateProfile, forKey: "separateProfile")
     }
 }
 
@@ -516,30 +519,39 @@ final class CodexInjector {
 }
 
 enum CodexLauncher {
-    static func restartWithDebugPort(applicationURL: URL? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
+    static func restartWithDebugPort(applicationURL: URL? = nil, profile: URL? = nil, completion: @escaping (Result<Void, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 let app = try applicationURL ?? codexApplicationURL()
                 guard let bundleID = Bundle(url: app)?.bundleIdentifier else {
                     throw BackgroundError.message("应用包无效")
                 }
-                let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
-                running.forEach { _ = $0.terminate() }
-                let deadline = Date().addingTimeInterval(10)
-                while Date() < deadline && running.contains(where: { !$0.isTerminated }) {
-                    Thread.sleep(forTimeInterval: 0.2)
-                }
-                guard !running.contains(where: { !$0.isTerminated }) else {
-                    throw BackgroundError.message("无法自动退出 Codex，请手动退出后重试")
+                var arguments = ["-na", app.path]
+                if let profile {
+                    try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true,
+                                                            attributes: [.posixPermissions: 0o700])
+                    arguments += ["--env", "CODEX_ELECTRON_USER_DATA_PATH=\(profile.path)"]
+                } else {
+                    let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                    running.forEach { _ = $0.terminate() }
+                    let deadline = Date().addingTimeInterval(10)
+                    while Date() < deadline && running.contains(where: { !$0.isTerminated }) {
+                        Thread.sleep(forTimeInterval: 0.2)
+                    }
+                    guard !running.contains(where: { !$0.isTerminated }) else {
+                        throw BackgroundError.message("无法自动退出 Codex，请手动退出后重试")
+                    }
                 }
 
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                process.arguments = [
-                    "-na", app.path, "--args",
+                arguments += [
+                    "--args",
                     "--remote-debugging-address=127.0.0.1",
                     "--remote-debugging-port=\(debugPort)"
                 ]
+                if let profile { arguments.append("--user-data-dir=\(profile.path)") }
+                process.arguments = arguments
                 try process.run()
                 process.waitUntilExit()
                 guard process.terminationStatus == 0 else {
@@ -658,7 +670,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func restartAndApply() {
         guard !restoringSavedBackground else { return }
-        if let path = BackgroundSettings.load().imagePath, !FileManager.default.fileExists(atPath: path) {
+        let settings = BackgroundSettings.load()
+        if let path = settings.imagePath, !FileManager.default.fileExists(atPath: path) {
             showError("保存的背景图片不存在，请重新选择背景图片")
             return
         }
@@ -668,7 +681,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let pid = NSRunningApplication.runningApplications(withBundleIdentifier: codexBundleIdentifier).first?.processIdentifier {
             recoveryGate.attempted.insert(pid)
         }
-        CodexLauncher.restartWithDebugPort { [weak self] result in
+        let profile = settings.separateProfile ? BackgroundStore.directory.appendingPathComponent("Codex Profile", isDirectory: true) : nil
+        CodexLauncher.restartWithDebugPort(profile: profile) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success:
@@ -742,7 +756,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("恢复栏位与默认尺寸", #selector(resetLayout)))
         menu.addItem(.separator())
         menu.addItem(item(connected ? "立即重新应用" : "应用到 Codex…", #selector(applyToCodex), key: "r"))
-        let launch = item("启动 / 重启 Codex 并应用皮肤", #selector(restartAndApply))
+        let launch = item(settings.separateProfile ? "打开独立皮肤窗口" : "启动 / 重启 Codex 并应用皮肤", #selector(restartAndApply))
         launch.isEnabled = !restoringSavedBackground
         menu.addItem(launch)
         menu.addItem(item("恢复 Codex 默认背景", #selector(clearBackground)))

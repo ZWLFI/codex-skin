@@ -5,7 +5,9 @@ const { execFileSync } = require('node:child_process');
 const { chromium } = require('/Applications/ChatGPT.app/Contents/Resources/cua_node/lib/node_modules/playwright');
 
 async function main() {
-  const archive = fs.openSync('/Applications/ChatGPT.app/Contents/Resources/app.asar', 'r');
+  const resources = '/Applications/ChatGPT.app/Contents/Resources';
+  const webArchive = `${resources}/webview.asar`;
+  const archive = fs.openSync(fs.existsSync(webArchive) ? webArchive : `${resources}/app.asar`, 'r');
   const prefix = Buffer.alloc(16);
   fs.readSync(archive, prefix, 0, 16, 0);
   const header = Buffer.alloc(prefix.readUInt32LE(12));

@@ -11,7 +11,7 @@
 - macOS 13+，Apple Silicon / Intel universal 安装包。
 - 需要支持 Chromium 本地调试接口的 Codex 桌面端。开发使用 Bundle ID 为 `com.openai.codex` 的 `ChatGPT.app`，并非所有 ChatGPT 原生客户端都适用。
 - 安装包为 ad-hoc 本地签名，**没有 Apple Developer ID 签名或公证**。确认来源后，如系统阻止启动，可通过“系统设置 → 隐私与安全性”允许该应用，或从源码构建；无需关闭系统安全设置。
-- 下载 ZIP 及同名 `.sha256` 文件，运行 `shasum -a 256 -c Codex-Skin-1.8.5-universal.zip.sha256` 校验。
+- 下载 ZIP 及同名 `.sha256` 文件，运行 `shasum -a 256 -c Codex-Skin-1.8.6-universal.zip.sha256` 校验。
 
 ## 一键启动与应用
 
@@ -19,6 +19,8 @@
 2. 点击“启动 / 重启 Codex 并应用皮肤”：未运行时启动，运行中则请求正常退出后重新启动，并恢复保存的皮肤。
 3. 有保存的背景或布局设置时，首次打开 Skin 自动尝试应用；背景接口未开启时启动 / 重启 Codex。再次打开已运行的 Skin 会打开设置窗口，并执行启动 / 重启及应用。
 4. “立即重新应用”优先复用当前连接。图片、布局、透明度和尺寸无需重新选择。
+
+若更新后无法连接，可在设置的“连接”中开启“使用独立的 Codex 界面配置”，再点击“打开独立皮肤窗口”。Codex 会使用一个独立的界面资料目录，原有窗口可继续使用。首次打开可能需要重新登录。独立资料位于 `~/Library/Application Support/CodexBackground/Codex Profile`。
 
 **重启会中断 Codex 中正在运行的任务。** 若 Codex 弹出退出确认框，请确认退出后重试。Skin 不强制结束进程；超时会在菜单中显示失败信息。
 
