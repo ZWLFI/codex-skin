@@ -38,12 +38,13 @@ enum OriginalCodex {
 }
 
 enum SkinStatus: Equatable {
-    case waiting, pending, unavailable(String), applied(Int), cleared, paused
+    case waiting, pending, interfaceClosed, unavailable(String), applied(Int), cleared, paused
 
     var title: String {
         switch self {
         case .waiting: return "等待 GPT"
-        case .pending: return "设置已保存，等待应用"
+        case .pending: return "正在连接 GPT"
+        case .interfaceClosed: return "当前窗口未开启皮肤接口"
         case .unavailable(let message): return message
         case .applied(let count): return "皮肤已应用 · \(count) 个窗口"
         case .cleared: return "已恢复默认外观"
@@ -70,7 +71,7 @@ final class SkinConnection {
     private var generation = 0
     private var inFlight = false
     private var scheduled: DispatchWorkItem?
-    private var retryDelay = 4
+    private var retryDelay: TimeInterval = 0.4
 
     init(originalPID: @escaping () -> pid_t? = { OriginalCodex.pid },
          isRunning: @escaping () -> Bool = { !OriginalCodex.running.isEmpty },
@@ -84,7 +85,7 @@ final class SkinConnection {
 
     func refresh() {
         generation += 1
-        retryDelay = 4
+        retryDelay = 0.4
         changed(isRunning() ? .pending : .waiting)
         schedule(after: 0.13)
     }
@@ -96,12 +97,17 @@ final class SkinConnection {
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
+    private func retry() {
+        schedule(after: retryDelay)
+        retryDelay = min(60, retryDelay * 2)
+    }
+
     private func check() {
         guard !inFlight else { return }
         guard let pid = originalPID() else {
             if isRunning() {
                 changed(.unavailable("等待原配置窗口"))
-                schedule(after: 4)
+                retry()
             } else { changed(.waiting) }
             return
         }
@@ -115,9 +121,12 @@ final class SkinConnection {
                 return
             }
             changed(result)
-            let interval = result.succeeded ? 4 : retryDelay
-            retryDelay = result.succeeded ? 4 : min(60, retryDelay * 2)
-            schedule(after: TimeInterval(interval))
+            if result.succeeded {
+                retryDelay = 0.4
+                schedule(after: 4)
+            } else {
+                retry()
+            }
         }
     }
 }

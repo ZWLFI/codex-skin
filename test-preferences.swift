@@ -59,6 +59,24 @@ struct PreferencesTest {
         connection.refresh()
         settle()
         precondition(states.last == .waiting && appliedPIDs.count == 2)
+        // The app process can precede its profile lock and listening socket.
+        var ready = false
+        var requests = 0
+        let startup = SkinConnection(originalPID: { ready ? 300 : nil }, isRunning: { true },
+                                     settings: { model.settings }) { pid, settings, complete in
+            precondition(pid == 300 && settings == model.settings)
+            requests += 1
+            complete(requests == 1 ? .interfaceClosed : .applied(1))
+        }
+        var status = SkinStatus.waiting
+        startup.changed = { status = $0 }
+        startup.refresh()
+        settle()
+        precondition(requests == 0)
+        ready = true
+        let deadline = Date().addingTimeInterval(4)
+        while status != .applied(1) && Date() < deadline { settle() }
+        precondition(requests == 2 && status == .applied(1))
         print("preferences test passed: same-path preview refresh, presets, retained background, change callbacks")
     }
 }

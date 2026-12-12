@@ -2,7 +2,8 @@
 import AppKit
 
 let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-let iconset = root.appendingPathComponent("dist/AppIcon.iconset")
+let shortcut = CommandLine.arguments.contains("--shortcut")
+let iconset = root.appendingPathComponent(shortcut ? "dist/Shortcut.iconset" : "dist/AppIcon.iconset")
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
 
 func color(_ hex: UInt32) -> NSColor {
@@ -45,7 +46,8 @@ func render(_ pixels: Int) -> Data {
     color(0x5B7CF3).setFill()
     front.fill()
     NSGraphicsContext.restoreGraphicsState()
-    NSGradient(starting: color(0x8CA9FF), ending: color(0x4160DB))!.draw(in: front, angle: -70)
+    NSGradient(starting: color(shortcut ? 0x21C1AE : 0x8CA9FF),
+               ending: color(shortcut ? 0x007469 : 0x4160DB))!.draw(in: front, angle: -70)
     front.lineWidth = 3
     NSColor.white.withAlphaComponent(0.5).setStroke()
     front.stroke()
@@ -57,12 +59,19 @@ func render(_ pixels: Int) -> Data {
         NSBezierPath(ovalIn: NSRect(x: x, y: 742, width: 16, height: 16)).fill()
     }
     let spark = NSBezierPath()
-    spark.move(to: NSPoint(x: 580, y: 633))
-    spark.curve(to: NSPoint(x: 660, y: 545), controlPoint1: NSPoint(x: 595, y: 568), controlPoint2: NSPoint(x: 608, y: 558))
-    spark.curve(to: NSPoint(x: 580, y: 457), controlPoint1: NSPoint(x: 608, y: 532), controlPoint2: NSPoint(x: 595, y: 522))
-    spark.curve(to: NSPoint(x: 500, y: 545), controlPoint1: NSPoint(x: 565, y: 522), controlPoint2: NSPoint(x: 552, y: 532))
-    spark.curve(to: NSPoint(x: 580, y: 633), controlPoint1: NSPoint(x: 552, y: 558), controlPoint2: NSPoint(x: 565, y: 568))
-    spark.close()
+    if shortcut {
+        spark.move(to: NSPoint(x: 500, y: 647))
+        spark.line(to: NSPoint(x: 685, y: 538))
+        spark.line(to: NSPoint(x: 500, y: 429))
+        spark.close()
+    } else {
+        spark.move(to: NSPoint(x: 580, y: 633))
+        spark.curve(to: NSPoint(x: 660, y: 545), controlPoint1: NSPoint(x: 595, y: 568), controlPoint2: NSPoint(x: 608, y: 558))
+        spark.curve(to: NSPoint(x: 580, y: 457), controlPoint1: NSPoint(x: 608, y: 532), controlPoint2: NSPoint(x: 595, y: 522))
+        spark.curve(to: NSPoint(x: 500, y: 545), controlPoint1: NSPoint(x: 565, y: 522), controlPoint2: NSPoint(x: 552, y: 532))
+        spark.curve(to: NSPoint(x: 580, y: 633), controlPoint1: NSPoint(x: 552, y: 558), controlPoint2: NSPoint(x: 565, y: 568))
+        spark.close()
+    }
     NSColor.white.withAlphaComponent(0.95).setFill()
     spark.fill()
     NSGraphicsContext.restoreGraphicsState()
@@ -75,10 +84,11 @@ for size in [16, 32, 128, 256, 512] {
         try render(size * multiplier).write(to: iconset.appendingPathComponent("icon_\(size)x\(size)\(suffix).png"))
     }
 }
-try render(1024).write(to: root.appendingPathComponent("assets/CodexSkin-AppIcon.png"))
+if !shortcut { try render(1024).write(to: root.appendingPathComponent("assets/CodexSkin-AppIcon.png")) }
+let destination = shortcut ? "dist/GPT 皮肤版.app/Contents/Resources/AppIcon.icns" : "AppIcon.icns"
 let task = Process()
 task.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-task.arguments = ["-c", "icns", iconset.path, "-o", root.appendingPathComponent("AppIcon.icns").path]
+task.arguments = ["-c", "icns", iconset.path, "-o", root.appendingPathComponent(destination).path]
 try task.run()
 task.waitUntilExit()
 precondition(task.terminationStatus == 0, "iconutil failed")

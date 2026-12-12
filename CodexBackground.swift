@@ -171,7 +171,7 @@ final class CodexInjector {
     }
 
     private func applyVerified(pid: pid_t, settings saved: BackgroundSettings) -> SkinStatus {
-        guard OriginalCodex.hasListener(pid) else { return .unavailable("原窗口未开放皮肤接口") }
+        guard OriginalCodex.hasListener(pid) else { return .interfaceClosed }
         if lastPID != pid { appliedTargets.removeAll(); lastPID = pid }
         do {
             let targets = try fetchTargets()
@@ -460,6 +460,13 @@ final class CodexInjector {
 }
 
 enum CodexLauncher {
+    static func isShortcutRequest(_ url: URL) -> Bool {
+        guard url.isFileURL, url.lastPathComponent == "OpenGPT.codexskin" else { return false }
+        let root = url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard let bundle = Bundle(url: root), bundle.bundleIdentifier == "com.local.codex-skin.shortcut" else { return false }
+        return bundle.url(forResource: "OpenGPT", withExtension: "codexskin")?.standardizedFileURL == url.standardizedFileURL
+    }
+
     static func restartWithDebugPort(applicationURL: URL? = nil, expectedPID: pid_t?, completion: @escaping (Result<Void, Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -524,6 +531,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let preferences = SkinPreferencesModel()
     private lazy var connection = SkinConnection(apply: injector.apply)
     private var preferencesWindow: NSWindow?
+    private var launchOnReady = false
+    private var launchTimeout: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -531,10 +540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.toolTip = "Codex Skin"
         menu.delegate = self
         statusItem.menu = menu
-        connection.changed = { [weak self] state in
-            self?.preferences.status = state
-            self?.statusItem.button?.toolTip = state.title
-        }
+        connection.changed = { [weak self] state in self?.connectionChanged(state) }
         preferences.onChange = { [weak self] settings in
             settings.save()
             self?.connection.refresh()
@@ -543,11 +549,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         preferences.clearImage = { [weak self] in self?.clearBackground() }
         preferences.apply = { [weak self] in self?.connection.refresh() }
         preferences.restart = { [weak self] in self?.restartAndApply() }
+        preferences.openGPT = { [weak self] in self?.openGPT() }
         if CommandLine.arguments.contains("--preview-settings") {
             // Preview the native UI without connecting to or restarting Codex.
             preferences.onChange = nil
             preferences.apply = {}
             preferences.restart = {}
+            preferences.openGPT = {}
             preferences.chooseImage = {}
             preferences.clearImage = {}
             statusItem.menu = nil
@@ -559,8 +567,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(codexChanged(_:)), name: event, object: nil)
         }
         connection.refresh()
-        if preferences.settings.hasCustomization { return }
-        showPreferences()
+        if launchOnReady {
+            launchOnReady = false
+            openGPT()
+            return
+        }
+        if !preferences.settings.hasCustomization { showPreferences() }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !CommandLine.arguments.contains("--preview-settings"),
+              urls.contains(where: CodexLauncher.isShortcutRequest) else { return }
+        // macOS can deliver an open-document event before didFinishLaunching.
+        if statusItem == nil {
+            launchOnReady = true
+        } else {
+            openGPT()
+        }
+    }
+
+    private func connectionChanged(_ state: SkinStatus) {
+        preferences.status = state
+        statusItem.button?.toolTip = state.title
+        if state.succeeded {
+            preferences.launchMessage = nil
+            finishLaunch()
+        }
+    }
+
+    private func finishLaunch() {
+        launchTimeout?.cancel()
+        launchTimeout = nil
+        preferences.busy = false
+    }
+
+    @objc private func openGPT() {
+        guard !preferences.busy else { return }
+        preferences.launchMessage = nil
+        if OriginalCodex.running.isEmpty {
+            startGPT(expectedPID: nil)
+            return
+        }
+        // Sending a reopen event to GPT can create another chat window.
+        if let pid = OriginalCodex.pid, let app = NSRunningApplication(processIdentifier: pid) {
+            if app.isHidden { app.unhide() }
+            _ = app.activate(options: [])
+        }
+        connection.refresh()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -569,6 +622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        launchTimeout?.cancel()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
@@ -589,12 +643,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.addButton(withTitle: "重启一次")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        startGPT(expectedPID: expectedPID)
+    }
+
+    private func startGPT(expectedPID: pid_t?) {
         preferences.busy = true
         preferences.launchMessage = nil
+        let timeout = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            finishLaunch()
+            preferences.launchMessage = "连接超时。请检查 GPT 窗口，或点“重试连接”。"
+        }
+        launchTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30, execute: timeout)
         CodexLauncher.restartWithDebugPort(expectedPID: expectedPID) { [weak self] result in
             guard let self else { return }
-            preferences.busy = false
-            if case let .failure(error) = result { preferences.launchMessage = error.localizedDescription }
+            if case let .failure(error) = result {
+                finishLaunch()
+                preferences.launchMessage = error.localizedDescription
+            }
             connection.refresh()
         }
     }
@@ -603,7 +670,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showPreferences() {
         if preferencesWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 520),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Codex Skin"
             window.titlebarAppearsTransparent = true
@@ -618,10 +685,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rebuildMenu() {
         menu.removeAllItems()
-        let status = NSMenuItem(title: preferences.status.title, action: nil, keyEquivalent: "")
+        let title = preferences.busy ? "正在启动 GPT 并应用皮肤" : preferences.status.title
+        let status = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
         menu.addItem(.separator())
+        menu.addItem(item(OriginalCodex.running.isEmpty ? "启动 GPT 并应用皮肤" : "打开 GPT", #selector(openGPT), key: "g"))
         menu.addItem(item("更换背景…", #selector(chooseBackground), key: "o"))
         menu.addItem(item(preferences.settings.paused ? "恢复皮肤" : "暂停皮肤", #selector(togglePause)))
         menu.addItem(item("设置…", #selector(showPreferences), key: ","))
@@ -702,6 +771,13 @@ struct CodexBackgroundApp {
             return
         }
         if CommandLine.arguments.contains("--self-test") {
+            let folder = Bundle.main.bundleURL.deletingLastPathComponent()
+            let shortcut = folder.appendingPathComponent("GPT 皮肤版.app")
+            if FileManager.default.fileExists(atPath: shortcut.path) {
+                let request = shortcut.appendingPathComponent("Contents/Resources/OpenGPT.codexskin")
+                precondition(CodexLauncher.isShortcutRequest(request))
+            }
+            precondition(!CodexLauncher.isShortcutRequest(folder.appendingPathComponent("OpenGPT.codexskin")))
             let socket = "ws://127.0.0.1:9342/devtools/page/test"
             precondition(CDPTarget(type: "page", url: "app://-/index.html", webSocketDebuggerUrl: socket).isAppWindow)
             precondition(!CDPTarget(type: "page", url: "app://-/index.html?initialRoute=%2Favatar-overlay", webSocketDebuggerUrl: socket).isAppWindow)

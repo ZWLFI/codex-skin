@@ -2,25 +2,25 @@
 
 原生 macOS 菜单栏皮肤工具，为 Codex 设置背景、透明度、菜单尺寸和对话宽度。非 OpenAI 官方产品。
 
-新版提供独立设置窗口、布局预览和简洁的叠层窗口图标。背景、布局、连接按分区展示，修改自动保存。
+从「GPT 皮肤版」启动原版 ChatGPT，自动加载已保存的皮肤。菜单栏中的 Codex Skin 提供实时预览、背景与布局设置。
 
 ## 下载与安装
 
-从 [Releases](https://github.com/ZWLFI/codex-skin/releases/latest) 下载 ZIP，解压后将 `Codex Skin.app` 拖到“应用程序”并打开。
+从 [Releases](https://github.com/ZWLFI/codex-skin/releases/latest) 下载 ZIP，解压后将 `Codex Skin.app` 和 `GPT 皮肤版.app` 一起拖到“应用程序”。两个应用需使用同一版本。
 
 - macOS 13+，Apple Silicon / Intel universal 安装包。
 - 需要支持 Chromium 本地调试接口的 Codex 桌面端。开发使用 Bundle ID 为 `com.openai.codex` 的 `ChatGPT.app`，并非所有 ChatGPT 原生客户端都适用。
 - 安装包为 ad-hoc 本地签名，**没有 Apple Developer ID 签名或公证**。确认来源后，如系统阻止启动，可通过“系统设置 → 隐私与安全性”允许该应用，或从源码构建；无需关闭系统安全设置。
-- 下载 ZIP 及同名 `.sha256` 文件，运行 `shasum -a 256 -c Codex-Skin-2.0.1-universal.zip.sha256` 校验。
+- 下载 ZIP 及同名 `.sha256` 文件，运行 `shasum -a 256 -c Codex-Skin-2.1.0-universal.zip.sha256` 校验。
 
-## 打开 GPT 自动应用
+## 一键打开 GPT
 
-1. 打开 Codex Skin，在菜单栏选择“更换背景…”，或从“设置…”调整透明度和布局。
-2. 保持 Skin 在菜单栏运行，照常打开 GPT。Skin 等待原配置窗口，并在本地接口可用时自动应用保存的设置。要在登录 macOS 后启动 Skin，可将它加入系统设置的登录项。
-3. 若显示“原窗口未开放皮肤接口”，先到“设置 → 连接详情”重试。也可手动选择“重启 GPT 一次…”。确认重启会中断正在运行的任务。若当前 GPT 版本未开放接口，即使重新启动也可能无法连接。
-4. “暂停皮肤”恢复已连接窗口的默认外观；选择“恢复皮肤”会重新应用已保存的图片和布局。
+1. 首次使用时打开 Codex Skin，选择背景，在“背景”和“布局”中调整效果。已有设置会自动沿用。
+2. 将绿色播放图标的「GPT 皮肤版」固定到 Dock。今后点它即可启动菜单栏组件和原版 GPT，使用原来的登录和聊天配置。启动器发送启动请求后自行退出。
+3. GPT 已经运行时，快捷入口只激活现有进程并尝试连接。如果之前通过原版图标启动且未开放皮肤接口，完成当前任务后正常退出 GPT，再点「GPT 皮肤版」。也可在 Skin 设置中手动确认重启一次。
+4. 在菜单栏选择“暂停皮肤”恢复默认外观，选择“恢复皮肤”重新应用。退出 GPT 后，Skin 在菜单栏等待。
 
-2.0 只使用原配置窗口。升级后旧版自动重启和独立配置选项停止生效，图片、透明度和布局继续沿用。打开设置、修改图片、重连和断线都不会自动启动或退出 GPT。旧独立资料目录保留在磁盘上。
+快捷入口只在冷启动时传入本地接口参数。直接打开原版程序可能缺少该接口。断线、重复点击、选图和修改设置均不会触发自动重启。手动重启可能中断 GPT 中正在运行的任务。
 
 ## 功能
 
@@ -42,7 +42,7 @@
 git clone https://github.com/ZWLFI/codex-skin.git
 cd codex-skin
 ./build.sh
-open "dist/Codex Skin.app"
+open "dist/GPT 皮肤版.app"
 ```
 
 `./build.sh` 交叉编译两个架构、合并 universal 应用、签名并自测。`./package.sh` 额外生成发布 ZIP 与 SHA-256。
@@ -79,7 +79,7 @@ GitHub Actions 运行 universal 构建、内置自测、预设和预览更新测
 
 诊断连接：`"/Applications/Codex Skin.app/Contents/MacOS/CodexBackground" --check-connection`，仅应用一次并报告结果，不会重启 Codex。
 
-- 原窗口未开放皮肤接口：设置已保存，可在连接详情中重试。手动重启后仍未连接时，Skin 会继续等待。
+- 当前窗口未开启皮肤接口时，可点击“重试连接”，或在下次启动时使用「GPT 皮肤版」。
 - 等待聊天窗口准备就绪：打开 GPT 的聊天窗口，Skin 将再次尝试应用。
 - 无法正常退出：若 GPT 取消退出或超时，Skin 结束本次重启。
 - 样式更新后失效：提交 Codex / Skin 版本及不含个人内容的截图。
@@ -90,7 +90,7 @@ GitHub Actions 运行 universal 构建、内置自测、预设和预览更新测
 
 ## 恢复与卸载
 
-在设置中选择“清除图片”和“恢复默认布局”。退出 Skin 并正常重启 Codex 可清除注入及调试启动参数。移除 `Codex Skin.app` 即可卸载；图片副本在 `~/Library/Application Support/CodexBackground`，设置域为 `com.local.codex-background`。
+在设置中选择“清除图片”和“恢复默认布局”。退出 Skin 并正常重启 Codex 可清除注入及调试启动参数。移除 `GPT 皮肤版.app` 和 `Codex Skin.app` 即可卸载；图片副本在 `~/Library/Application Support/CodexBackground`，设置域为 `com.local.codex-background`。
 
 ## License
 

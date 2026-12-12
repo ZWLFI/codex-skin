@@ -63,7 +63,7 @@ async function main() {
   }
   const refused = await check();
   assert.equal(refused.code, 1);
-  assert.match(refused.output, /未开放皮肤接口/);
+  assert.match(refused.output, /未开启皮肤接口/);
   console.log('connection test passed: delayed response, events, loading, error, disconnect, reconnect, refused port');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
