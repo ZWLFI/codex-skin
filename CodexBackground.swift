@@ -396,7 +396,9 @@ final class CodexInjector {
             html[data-codex-background="active"] aside.app-shell-left-panel,
             html[data-codex-background="active"] aside.app-shell-left-panel nav,
             html[data-codex-background="active"] [data-app-shell-frame],
+            /* Newer shells paint the chat fill on ::before. Keep the ::after outline. */
             html[data-codex-background="active"] [data-app-shell-frame] [data-app-shell-surface-backing],
+            html[data-codex-background="active"] [data-app-shell-frame] [data-app-shell-surface-backing]::before,
             html[data-codex-background="active"] [data-app-shell-page-surface],
             html[data-codex-background="active"] [data-app-shell-main-surface],
             html[data-codex-background="active"] [data-app-shell-main-titlebar],
@@ -795,6 +797,7 @@ struct CodexBackgroundApp {
             precondition(script.contains("data:image/png;base64,AA=="))
             precondition(!script.contains("76%, transparent"))
             precondition(script.contains("bg-gradient-to-t"))
+            precondition(script.contains("[data-app-shell-surface-backing]::before"))
             precondition(script.contains("data-app-shell-main-content-top-fade"))
             precondition(script.contains("data-app-shell-header-toolbar"))
             precondition(script.contains("--color-background-elevated-primary: inherit !important"))
